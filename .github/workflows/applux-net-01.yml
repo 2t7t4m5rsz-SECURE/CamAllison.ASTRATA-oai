@@ -1,0 +1,78 @@
+name: APPLUX NET-01
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify HTTPS and authenticated registry
+        env:
+          APPLUX_CLIENT: ${{ secrets.APPLUX_CLIENT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$APPLUX_CLIENT" =~ ^[A-Za-z0-9_-]{32}$ ]]
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 https://registry.npmjs.org/-/ping >/dev/null
+          printf 'header = "Authorization: Bearer %s"\n' "$APPLUX_CLIENT" | curl --config - --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 https://aaugytcvjlxxbpgvfrbq.supabase.co/functions/v1/npm-registry/-/ping >/dev/null
+          echo 'HTTPS and registry authentication passed'
+      - name: Prepare isolated Prisma validation fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/applux/prisma"
+          cd "$RUNNER_TEMP/applux"
+          printf '%s\n' '{"name":"applux-net-validation","version":"1.0.0","private":true,"dependencies":{"@prisma/client":"6.19.0"},"devDependencies":{"prisma":"6.19.0"}}' > package.json
+          cat > prisma/schema.prisma <<'EOF'
+          generator client {
+            provider = "prisma-client-js"
+          }
+          datasource db {
+            provider = "postgresql"
+            url = env("DATABASE_URL")
+            directUrl = env("DIRECT_URL")
+          }
+          model AppluxIngestion {
+            ownerId String @map("owner_id") @db.Uuid
+            eventId String @map("event_id") @db.Uuid
+            receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+            state String @default("received")
+            kind String
+            @@id([ownerId,eventId])
+            @@map("applux_ingestion")
+          }
+          EOF
+      - name: Install dependencies through APPLUX registry
+        env:
+          APPLUX_CLIENT: ${{ secrets.APPLUX_CLIENT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/applux"
+          umask 077
+          trap 'rm -f .npmrc' EXIT
+          cat > .npmrc <<'EOF'
+          registry=https://aaugytcvjlxxbpgvfrbq.supabase.co/functions/v1/npm-registry/
+          strict-ssl=true
+          //aaugytcvjlxxbpgvfrbq.supabase.co/functions/v1/npm-registry/:_authToken=${APPLUX_CLIENT}
+          EOF
+          npm install --ignore-scripts --no-audit --no-fund
+      - name: Validate fixture and generate Prisma client
+        env:
+          DATABASE_URL: postgresql://placeholder:placeholder@localhost:5432/postgres
+          DIRECT_URL: postgresql://placeholder:placeholder@localhost:5432/postgres
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/applux"
+          ./node_modules/.bin/prisma validate
+          ./node_modules/.bin/prisma generate
+          npm ls --depth=0
