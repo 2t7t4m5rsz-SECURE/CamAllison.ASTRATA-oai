@@ -16,6 +16,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Inspect DNS and transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          for host in registry.npmjs.org aaugytcvjlxxbpgvfrbq.supabase.co db.aaugytcvjlxxbpgvfrbq.supabase.co aws-2-us-east-1.pooler.supabase.com binaries.prisma.sh; do
+            echo "DNS: $host"
+            getent ahosts "$host" || echo "Resolver returned no usable address"
+          done
+          for family in 4 6; do
+            if curl "-$family" --fail --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 8 --max-time 15 https://registry.npmjs.org/-/ping >/dev/null; then
+              echo "npm IPv$family HTTPS PASS"
+            else
+              echo "npm IPv$family HTTPS UNAVAILABLE"
+            fi
+          done
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 https://aaugytcvjlxxbpgvfrbq.supabase.co/functions/v1/applux-status >/dev/null
       - name: Verify HTTPS and authenticated registry
         env:
           APPLUX_CLIENT: ${{ secrets.APPLUX_CLIENT }}
@@ -26,6 +42,13 @@ jobs:
           curl --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 https://registry.npmjs.org/-/ping >/dev/null
           printf 'header = "Authorization: Bearer %s"\n' "$APPLUX_CLIENT" | curl --config - --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 https://aaugytcvjlxxbpgvfrbq.supabase.co/functions/v1/npm-registry/-/ping >/dev/null
           echo 'HTTPS and registry authentication passed'
+      - name: Check registry OAuth metadata
+        env:
+          APPLUX_CLIENT: ${{ secrets.APPLUX_CLIENT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'header = "Authorization: Bearer %s"\n' "$APPLUX_CLIENT" | curl --config - --fail --silent --show-error --proto '=https' --tlsv1.2 --max-time 30 https://aaugytcvjlxxbpgvfrbq.supabase.co/functions/v1/npm-registry/-/applux/oauth | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["code_challenge_method"]=="S256" and d["state_required"] is True; print("OAuth metadata PASS; registration remains unverified")'
       - name: Prepare isolated Prisma validation fixture
         shell: bash
         run: |
